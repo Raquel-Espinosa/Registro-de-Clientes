@@ -48,6 +48,20 @@
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbypCWEjWA156Il5vdTy0S2cuV_fEUyvCR6S8aqoh6B4-YLW72by7ez0cKYrOE7iJacc0Q/exec";
     // ==========================================
 
+    // Función para calcular el siguiente ID consecutivo local (PP-###)
+    const getNextLocalId = (prospectsList) => {
+      let maxNum = 0;
+      (prospectsList || []).forEach(p => {
+        const match = String(p.id || '').match(/^PP-(\d+)$/i);
+        if (match) {
+          const num = parseInt(match[1], 10);
+          if (!isNaN(num) && num > maxNum) maxNum = num;
+        }
+      });
+      const nextNum = maxNum + 1;
+      return `PP-${String(nextNum).padStart(3, '0')}`;
+    };
+
     // --- COMPONENTES UI REUTILIZABLES ---
     const Button = ({ children, onClick, variant = 'primary', className = '', type = 'button', disabled = false }) => {
       const baseStyle = "flex items-center justify-center gap-2 px-4 py-3 rounded-xl font-semibold transition-all duration-200 active:scale-95 disabled:opacity-70 disabled:active:scale-100";
@@ -177,18 +191,29 @@
             return <AddProspect 
                      prospects={prospects}
                      onSave={async (prospect) => {
-                       setProspects([prospect, ...prospects]);
+                       const tempId = prospect.id;
+                       setProspects(prev => [prospect, ...prev]);
                        setCurrentView('list');
                        showNotification('Subiendo datos y foto a la nube...', 'warning');
                        
                        if (APPS_SCRIPT_URL && APPS_SCRIPT_URL.startsWith("http")) {
                           try {
                             const payload = { action: 'add_prospect', ...prospect };
-                            await fetch(APPS_SCRIPT_URL, {
+                            const response = await fetch(APPS_SCRIPT_URL, {
                               method: 'POST',
                               body: JSON.stringify(payload)
                             });
-                            showNotification('¡Prospecto subido a Google exitosamente!', 'success');
+                            let finalId = tempId;
+                            try {
+                              const resData = await response.json();
+                              if (resData && resData.id) {
+                                finalId = resData.id;
+                                setProspects(prev => prev.map(p => p.id === tempId ? { ...p, id: finalId } : p));
+                              }
+                            } catch (parseErr) {
+                              // Si no devuelve JSON legible, mantenemos el ID consecutivo generado
+                            }
+                            showNotification(`¡Cliente ${finalId} subido a Google exitosamente!`, 'success');
                           } catch (e) {
                             console.error(e);
                             showNotification('Bloqueo de red. Verifica la consola.', 'error');
@@ -292,15 +317,23 @@
                   </div>
                   
                   <div className="flex-1 min-w-0 py-1">
-                    <h3 className="font-bold text-gray-900 truncate">{prospect.businessName}</h3>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">{prospect.id}</span>
+                      <h3 className="font-bold text-gray-900 truncate">{prospect.businessName}</h3>
+                    </div>
                     <p className="text-sm text-gray-500 truncate flex items-center gap-1 mt-0.5">
                       <span className="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
                       {prospect.businessType}
                     </p>
-                    <div className="flex gap-2 mt-1.5">
+                    <div className="flex flex-wrap gap-2 mt-1.5">
                       {prospect.orders && prospect.orders.length > 0 && (
                         <span className="text-xs font-semibold bg-green-100 text-green-700 px-2 py-0.5 rounded-md flex items-center gap-1">
                           <i className="fa-solid fa-box text-[10px]"></i> {prospect.orders.length} pedidos
+                        </span>
+                      )}
+                      {prospect.requiresInvoice && (
+                        <span className="text-xs font-semibold bg-purple-100 text-purple-700 px-2 py-0.5 rounded-md flex items-center gap-1">
+                          <i className="fa-solid fa-file-invoice-dollar text-[10px]"></i> Factura
                         </span>
                       )}
                       {prospect.location && (
@@ -334,7 +367,14 @@
 
     // --- VISTA: AGREGAR PROSPECTO ---
     const AddProspect = ({ prospects, onSave, onCancel, showNotification }) => {
-      const [formData, setFormData] = useState({ contactName: '', businessName: '', phone: '', businessType: '', addressNotes: '' });
+      const [formData, setFormData] = useState({
+        contactName: '',
+        businessName: '',
+        phone: '',
+        businessType: '',
+        addressNotes: '',
+        requiresInvoice: false
+      });
       const [location, setLocation] = useState(null);
       const [locating, setLocating] = useState(false);
       const [photoBase64, setPhotoBase64] = useState(null);
@@ -416,6 +456,7 @@
         }
         
         setIsSaving(true);
+        let assignedId = getNextLocalId(prospects);
         
         if (formData.phone) {
           const isDuplicateLocal = prospects.some(p => p.phone === formData.phone);
@@ -437,14 +478,27 @@
                 setIsSaving(false);
                 return;
               }
+              if (result.nextId) {
+                assignedId = result.nextId;
+              }
             } catch (error) {
               console.warn("Modo sin conexión o error de red", error);
             }
           }
+        } else if (APPS_SCRIPT_URL && APPS_SCRIPT_URL.startsWith("http")) {
+          try {
+            const response = await fetch(`${APPS_SCRIPT_URL}?action=get_next_id`);
+            const result = await response.json();
+            if (result && result.nextId) {
+              assignedId = result.nextId;
+            }
+          } catch (error) {
+            console.warn("No se pudo obtener el siguiente ID remoto, usando consecutivo local", error);
+          }
         }
         
         const newProspect = {
-          id: Date.now().toString(),
+          id: assignedId,
           ...formData,
           location,
           photoBase64,
@@ -456,11 +510,16 @@
 
       return (
         <div className="flex flex-col h-full bg-white animate-in">
-          <div className="px-4 py-3 border-b flex items-center gap-3 bg-white sticky top-0 z-10 shadow-sm">
-            <button onClick={onCancel} className="p-2 -ml-2 rounded-full hover:bg-gray-100 text-gray-600 transition-colors">
-              <i className="fa-solid fa-arrow-left text-xl"></i>
-            </button>
-            <h2 className="text-lg font-bold text-gray-800">Nuevo Cliente</h2>
+          <div className="px-4 py-3 border-b flex items-center justify-between bg-white sticky top-0 z-10 shadow-sm">
+            <div className="flex items-center gap-3">
+              <button onClick={onCancel} className="p-2 -ml-2 rounded-full hover:bg-gray-100 text-gray-600 transition-colors">
+                <i className="fa-solid fa-arrow-left text-xl"></i>
+              </button>
+              <h2 className="text-lg font-bold text-gray-800">Nuevo Cliente</h2>
+            </div>
+            <span className="text-xs font-bold bg-amber-100 text-amber-800 px-2.5 py-1 rounded-lg">
+              ID: {getNextLocalId(prospects)}
+            </span>
           </div>
 
           <form onSubmit={handleSubmit} className="p-5 flex flex-col gap-2 pb-24">
@@ -468,6 +527,37 @@
               <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3">Datos del Negocio</h3>
               <Input label="Nombre del Negocio *" iconClass="fa-solid fa-shop" placeholder="Ej. Abarrotes Doña Mary" value={formData.businessName} onChange={(e) => setFormData({...formData, businessName: e.target.value})} required />
               <Select label="Tipo de Negocio *" iconClass="fa-solid fa-circle-info" options={businessTypes} value={formData.businessType} onChange={(e) => setFormData({...formData, businessType: e.target.value})} required />
+              
+              {/* Cuadro de Requiere Factura */}
+              <div 
+                onClick={() => setFormData({...formData, requiresInvoice: !formData.requiresInvoice})}
+                className={`flex items-center justify-between p-3.5 rounded-xl border cursor-pointer transition-all select-none mt-1 ${
+                  formData.requiresInvoice 
+                    ? 'bg-amber-50 border-amber-500 text-amber-900 shadow-sm' 
+                    : 'bg-gray-50 border-gray-200 text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
+                    formData.requiresInvoice ? 'bg-amber-500 text-white' : 'bg-gray-200 text-gray-500'
+                  }`}>
+                    <i className="fa-solid fa-file-invoice-dollar text-base"></i>
+                  </div>
+                  <div>
+                    <span className="text-sm font-semibold block">Requiere factura</span>
+                    <span className="text-xs text-gray-500">
+                      {formData.requiresInvoice ? 'Sí requiere facturación' : 'No requiere factura'}
+                    </span>
+                  </div>
+                </div>
+                <input 
+                  type="checkbox" 
+                  checked={formData.requiresInvoice}
+                  onChange={(e) => setFormData({...formData, requiresInvoice: e.target.checked})}
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-5 h-5 accent-amber-500 rounded cursor-pointer"
+                />
+              </div>
             </div>
 
             <div className="mb-2">
@@ -484,7 +574,7 @@
             <div className="mb-4">
               <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3 mt-2">Evidencia y Ubicación</h3>
               <div className="grid grid-cols-2 gap-3">
-                <div onClick={handleGetLocation} className={`border-2 border-dashed rounded-xl p-4 flex flex-col items-center justify-center text-center gap-2 cursor-pointer transition-colors h-auto min-h-[8rem] ${location ? 'border-green-500 bg-green-50 text-green-700' : 'border-gray-300 bg-gray-50 text-gray-500'}`}>
+                <div onClick={handleGetLocation} className={`border-2 border-dashed rounded-xl p-4 flex flex-col items-center justify-center text-center gap-2 cursor-pointer transition-colors relative h-auto min-h-[8rem] ${location ? 'border-green-500 bg-green-50 text-green-700' : 'border-gray-300 bg-gray-50 text-gray-500'}`}>
                   <i className={`fa-solid fa-location-dot text-3xl ${location ? 'text-green-500' : 'text-gray-400'}`}></i>
                   <span className="text-sm font-medium">{locating ? 'Buscando...' : location ? 'GPS Guardado' : 'Capturar GPS'}</span>
                   {location && <i className="fa-solid fa-circle-check absolute top-2 right-2 text-green-500"></i>}
@@ -550,9 +640,15 @@
               <button onClick={onBack} className="p-2 bg-black/30 backdrop-blur-sm rounded-full hover:bg-black/40 transition">
                 <i className="fa-solid fa-arrow-left text-xl"></i>
               </button>
+              <span className="px-2.5 py-1 bg-black/40 backdrop-blur-sm text-xs font-bold rounded-lg">{prospect.id}</span>
             </div>
             <div className="absolute bottom-0 left-0 w-full p-5 bg-gradient-to-t from-black/90 to-transparent text-white pt-12">
-              <div className="inline-block px-2 py-1 bg-amber-500 text-xs font-bold rounded mb-2">{prospect.businessType}</div>
+              <div className="flex items-center gap-2 mb-2">
+                <div className="inline-block px-2 py-1 bg-amber-500 text-xs font-bold rounded">{prospect.businessType}</div>
+                {prospect.requiresInvoice && (
+                  <div className="inline-block px-2 py-1 bg-purple-600 text-xs font-bold rounded">Requiere Factura</div>
+                )}
+              </div>
               <h2 className="text-2xl font-bold leading-tight">{prospect.businessName}</h2>
             </div>
           </div>
@@ -578,6 +674,10 @@
                 <div className="w-10 h-10 rounded-full bg-green-50 flex items-center justify-center text-green-600 flex-shrink-0"><i className="fa-solid fa-phone"></i></div>
                 <div className="flex-1"><p className="text-xs text-gray-500 font-medium">Teléfono</p><p className="font-semibold">{prospect.phone || 'N/A'}</p></div>
                 {prospect.phone && <a href={`tel:${prospect.phone}`} className="p-2 bg-gray-100 rounded-lg text-gray-600"><i className="fa-solid fa-phone"></i></a>}
+              </div>
+              <div className="flex items-start gap-3 mb-3">
+                <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center text-amber-600 flex-shrink-0"><i className="fa-solid fa-file-invoice-dollar"></i></div>
+                <div><p className="text-xs text-gray-500 font-medium">Requiere factura</p><p className="font-semibold">{prospect.requiresInvoice ? 'Sí' : 'No'}</p></div>
               </div>
               {prospect.addressNotes && (
                 <div className="flex items-start gap-3 border-t pt-3 mt-1 border-gray-100">

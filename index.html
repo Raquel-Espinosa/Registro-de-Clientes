@@ -48,7 +48,7 @@
     const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbypCWEjWA156Il5vdTy0S2cuV_fEUyvCR6S8aqoh6B4-YLW72by7ez0cKYrOE7iJacc0Q/exec";
     // ==========================================
 
-    // Función para calcular el siguiente ID consecutivo local (PP-###)
+    // Función para calcular el siguiente ID consecutivo local (PP-00001)
     const getNextLocalId = (prospectsList) => {
       let maxNum = 0;
       (prospectsList || []).forEach(p => {
@@ -59,7 +59,7 @@
         }
       });
       const nextNum = maxNum + 1;
-      return `PP-${String(nextNum).padStart(3, '0')}`;
+      return `PP-${String(nextNum).padStart(5, '0')}`;
     };
 
     // --- COMPONENTES UI REUTILIZABLES ---
@@ -454,12 +454,18 @@
         if (!formData.businessName || !formData.businessType) {
           showNotification('Nombre y tipo de negocio obligatorios', 'error'); return;
         }
+
+        const cleanPhone = String(formData.phone || '').replace(/\D/g, '');
+        if (!/^\d{10}$/.test(cleanPhone)) {
+          showNotification('El teléfono debe tener exactamente 10 dígitos', 'error');
+          return;
+        }
         
         setIsSaving(true);
         let assignedId = getNextLocalId(prospects);
         
-        if (formData.phone) {
-          const isDuplicateLocal = prospects.some(p => p.phone === formData.phone);
+        if (cleanPhone) {
+          const isDuplicateLocal = prospects.some(p => String(p.phone || '').replace(/\D/g, '') === cleanPhone);
           if (isDuplicateLocal) {
             showNotification('Ese cliente ya está registrado en tu celular', 'error');
             setIsSaving(false);
@@ -469,7 +475,7 @@
           if (APPS_SCRIPT_URL && APPS_SCRIPT_URL.startsWith("http")) {
             try {
               showNotification('Verificando base de datos central...', 'warning');
-              const checkUrl = `${APPS_SCRIPT_URL}?action=check_phone&phone=${encodeURIComponent(formData.phone)}`;
+              const checkUrl = `${APPS_SCRIPT_URL}?action=check_phone&phone=${encodeURIComponent(cleanPhone)}`;
               const response = await fetch(checkUrl);
               const result = await response.json();
 
@@ -500,6 +506,7 @@
         const newProspect = {
           id: assignedId,
           ...formData,
+          phone: cleanPhone,
           location,
           photoBase64,
           createdAt: new Date().toISOString(),
@@ -563,7 +570,22 @@
             <div className="mb-2">
               <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-3 mt-2">Contacto</h3>
               <Input label="Encargado/Dueño" iconClass="fa-solid fa-user-plus" placeholder="Ej. María López" value={formData.contactName} onChange={(e) => setFormData({...formData, contactName: e.target.value})} />
-              <Input label="Teléfono (WhatsApp)" type="tel" iconClass="fa-solid fa-phone" placeholder="10 dígitos" value={formData.phone} onChange={(e) => setFormData({...formData, phone: e.target.value})} />
+              <Input
+                label="Teléfono (WhatsApp) *"
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                pattern="[0-9]{10}"
+                title="Ingresa exactamente 10 dígitos numéricos"
+                iconClass="fa-solid fa-phone"
+                placeholder="10 dígitos"
+                value={formData.phone}
+                onChange={(e) => {
+                  const onlyDigits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  setFormData({...formData, phone: onlyDigits});
+                }}
+                required
+              />
             </div>
 
             <div className="mb-2">
